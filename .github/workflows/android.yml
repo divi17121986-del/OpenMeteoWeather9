@@ -1,0 +1,68 @@
+name: Build Wear OS APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Распаковываем zip-архив с проектом, если в корне ещё нет settings.gradle или settings.gradle.kts
+      - name: Unpack project zip and find project dir
+        id: prep
+        shell: bash
+        run: |
+          set -e
+          if [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
+            zip_file=$(ls -t OpenMeteoWeather*.zip *.zip 2>/dev/null | head -n 1 || true)
+            if [ -z "$zip_file" ]; then
+              zip_file=$(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | head -n 1 || true)
+            fi
+            if [ -z "$zip_file" ]; then
+              echo "Не найден ни settings.gradle/settings.gradle.kts, ни zip с проектом"
+              exit 1
+            fi
+            echo "Распаковываю $zip_file"
+            mkdir -p _unpacked
+            unzip -q -o "$zip_file" -d _unpacked
+          fi
+
+          proj=$(find . \( -name settings.gradle -o -name settings.gradle.kts \) -not -path './.git/*' -print | head -n 1 | xargs -r dirname)
+          if [ -z "$proj" ]; then
+            echo "settings.gradle или settings.gradle.kts не найден"
+            exit 1
+          fi
+
+          if [ -f "$proj/gradlew" ]; then
+            chmod +x "$proj/gradlew"
+          fi
+
+          echo "Проект: $proj"
+          echo "dir=$proj" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      # Android SDK уже установлен на runner'е; ставим только нужные пакеты.
+      - name: Install Android SDK packages
+        run: |
+          SDKM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0"
+      - name: Build APKs (debug + compact release)
+        working-directory: ${{ steps.prep.outputs.dir }}
+        run: gradle assembleDebug assembleRelease
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeteoWatch
+          path: |
+            ${{ steps.prep.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+            ${{ steps.prep.outputs.dir }}/app/build/outputs/apk/release/app-release.apk
+            
